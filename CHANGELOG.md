@@ -3,6 +3,18 @@
 Public release history of https://urlchart.com. This file is updated by hand as part of
 each release; it mirrors the product changelog, without internal details.
 
+## 2026-11-28 — v1.1.4
+- Subscription lifecycle fix: when a subscription has ended, the account page now offers
+  re-subscribing instead of a Resume button that can no longer work.
+- Tester: starting a new check clears the previous result, and the accepted URL format is
+  explained up front.
+- Paid usage is now metered per account per calendar month (previously per API key), so
+  rotating a key no longer resets the monthly count.
+- Cached charts no longer carry one requester's authentication diagnostics into another
+  requester's response.
+- Unknown URLs now return a real 404 page instead of the homepage.
+- Account page: the paid canvas limit now reads 9 MP, matching the pricing page.
+
 ## 2026-11-26
 - [Compatibility test report](https://urlchart.com/google-image-charts-compatibility) published:
   41 legacy Google Image Charts URLs measured against UrlChart, QuickChart and Image-Charts

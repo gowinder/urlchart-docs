@@ -30,6 +30,14 @@ Free: 60 unique renders/minute per IP and 1,000/month per IP. Paid: 120 requests
 **Can I POST instead of GET?**
 Yes, the endpoint accepts POST with the same parameters, which helps with very long URLs.
 
+**Can I pass a JavaScript / Chart.js configuration?**
+No — and that is deliberate. UrlChart never executes code: a chart is described entirely by
+inert URL parameters, so there is nothing for the server to evaluate. Services that accept a
+JavaScript configuration string have to run it on their server, which is a real attack
+surface — an unauthenticated remote-code-execution issue was reported in October 2026 in a
+chart service built on that design. If you are coming from Chart.js, the examples page shows
+the same charts expressed as URL parameters.
+
 **What formats and sizes can I get?**
 PNG by default; JPG, WebP and PDF via `chof`. Free: up to 1000 px per side and 1 MP total — larger requests are scaled down and the reduction is noted in the meta report, never an error. Paid: up to 3000 px per side and 9 MP. There is no SVG output.
 
