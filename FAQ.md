@@ -25,14 +25,16 @@ Not for the free tier: 1,000 unique renders/month, up to 1000 px per side / 1 MP
 A *unique* render: a request that missed the edge cache and produced a new image. Cached repeats are free and unmetered — a chart embedded in a popular page costs one render regardless of views.
 
 **What are the rate limits?**
-Free: 60 unique renders/minute per IP and 1,000/month per IP. Paid: 120 requests/minute, with a 100,000 unique renders/month soft ceiling — crossing it throttles the key and we contact you; paying customers' production traffic is never hard-cut.
+Free: 60 requests/minute per IP and 1,000 unique renders/month per IP. Paid: 120 requests/minute, with a 100,000 unique renders/month soft ceiling — crossing it throttles the key and we contact you; paying customers' production traffic is never hard-cut.
 
 **Can I POST instead of GET?**
-Yes, the endpoint accepts POST with the same parameters, which helps with very long URLs.
+Yes. POST /chart takes a JSON body — a Chart.js-style configuration, read as data and never
+executed. GET requests describe charts with legacy URL parameters instead.
 
 **Can I pass a JavaScript / Chart.js configuration?**
 No — and that is deliberate. UrlChart never executes code: a chart is described entirely by
-inert URL parameters, so there is nothing for the server to evaluate. Services that accept a
+inert data — URL parameters, or a JSON body sent by POST — so there is nothing for the server
+to evaluate. Services that accept a
 JavaScript configuration string have to run it on their server, which is a real attack
 surface — an unauthenticated remote-code-execution issue was reported in October 2026 in a
 chart service built on that design. If you are coming from Chart.js, the examples page shows
