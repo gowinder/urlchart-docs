@@ -1,0 +1,661 @@
+{
+  "name": "Send a weekly chart report from Google Sheets to Gmail and Slack",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "9cf46c46-180c-595a-83e3-f3e9c36d5bf1",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "31eb9724-1dac-56c9-8792-06bd0ca6aa0c",
+              "name": "spreadsheetId",
+              "value": "YOUR_SPREADSHEET_ID",
+              "type": "string"
+            },
+            {
+              "id": "bdf6febc-afb6-5ab6-9761-d8334edd3b21",
+              "name": "sheetTab",
+              "value": "Metrics",
+              "type": "string"
+            },
+            {
+              "id": "ce75b18f-c655-5897-ae24-1e5cc15a18bd",
+              "name": "chartType",
+              "value": "bvs",
+              "type": "string"
+            },
+            {
+              "id": "f81a077e-3924-5b63-b018-d0e953a234e1",
+              "name": "chartTitle",
+              "value": "Weekly signups",
+              "type": "string"
+            },
+            {
+              "id": "13c6ccca-d64c-5058-abb7-4cd9c30e003d",
+              "name": "chartSize",
+              "value": "720x360",
+              "type": "string"
+            },
+            {
+              "id": "f7798e08-238f-569b-b782-1e815cc444e3",
+              "name": "recipientEmail",
+              "value": "you@example.com",
+              "type": "string"
+            },
+            {
+              "id": "457843d1-8e2b-5ec5-8617-87952bd46e54",
+              "name": "slackChannel",
+              "value": "#your-reporting-channel",
+              "type": "string"
+            },
+            {
+              "id": "36886b2b-2079-5ede-94f6-c5d7740562c2",
+              "name": "archiveToDrive",
+              "value": true,
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fa6d6d74-7220-5b13-89ad-f4f2fde4faff",
+      "name": "Configure report",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Configure report').item.json.spreadsheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Configure report').item.json.sheetTab }}"
+        },
+        "options": {}
+      },
+      "id": "eeed787f-cb71-57dd-a8f5-8a8a5aaca5ab",
+      "name": "Read metrics from Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\n// 1. Validate every row that came out of the sheet.\n//    A row is usable only with a label AND a finite number. Dropped rows are\n//    counted, never hidden: the count travels with the data so the summary and\n//    the no-data notice can state it.\n\n// ---- shared helpers (this template has no external imports) ----------------\nconst parseNumber = (value) => {\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  if (value === null || value === undefined) return null;\n  const text = String(value).trim();\n  if (text === '') return null;\n  // Tolerate a leading currency symbol and thousand separators: \"1,234\", \"$12\".\n  const cleaned = text.replace(/^[$€£¥]\\s*/, '').replace(/,/g, '');\n  if (!/^[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?$/.test(cleaned)) return null;\n  const parsed = Number(cleaned);\n  return Number.isFinite(parsed) ? parsed : null;\n};\n\n// Column headers are matched case-insensitively, so \"Label\" and \"label\" both work.\nconst pickColumn = (row, wanted) => {\n  const key = Object.keys(row).find((name) => String(name).trim().toLowerCase() === wanted);\n  return key === undefined ? undefined : row[key];\n};\n\nconst formatNumber = (value) => {\n  const rounded = Math.round(value * 100) / 100;\n  return String(rounded).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');\n};\n\nconst escapeHtml = (value) =>\n  String(value)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;');\n\n// Legacy Google Image Charts query. Values need no encoding (digits, dots,\n// minus signs, commas); the label list, the title and the size are encoded so\n// a space or a \"|\" inside them cannot break the URL.\nconst buildChartQuery = (config, rows) =>\n  [\n    'cht=' + encodeURIComponent(config.chartType),\n    'chs=' + encodeURIComponent(config.chartSize),\n    'chd=t:' + rows.map((row) => row.value).join(','),\n    'chl=' + encodeURIComponent(rows.map((row) => row.label).join('|')),\n    'chtt=' + encodeURIComponent(config.chartTitle),\n  ].join('&');\n\n// ---- validation ------------------------------------------------------------\nconst inputItems = $input.all();\nconst validRows = [];\nconst droppedRows = [];\n\nfor (const item of inputItems) {\n  const row = item.json ?? {};\n  const label = String(pickColumn(row, 'label') ?? '').trim();\n  const value = parseNumber(pickColumn(row, 'value'));\n  const keep = label !== '' && value !== null;\n  if (keep) {\n    validRows.push({ label, value });\n  } else {\n    droppedRows.push({\n      label: label,\n      rawValue: pickColumn(row, 'value') === undefined ? null : pickColumn(row, 'value'),\n      reason: label === '' ? 'empty label' : 'value is not a number',\n    });\n  }\n}\n\nconst totalRows = inputItems.length;\nconst droppedCount = droppedRows.length;\n\n// Zero usable rows must still produce one item, so the IF node has something\n// to test and the no-data email can report how many rows were thrown away.\nif (validRows.length === 0) {\n  return [\n    {\n      json: {\n        noData: true,\n        totalRows,\n        droppedCount,\n        droppedRows,\n      },\n    },\n  ];\n}\n\nreturn validRows.map((row) => ({\n  json: {\n    noData: false,\n    label: row.label,\n    value: row.value,\n    totalRows,\n    droppedCount,\n    droppedRows,\n  },\n}));\n"
+      },
+      "id": "e1b245e8-f592-5f0b-a53e-0f8430a8ea7b",
+      "name": "Clean and validate rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "92f0f2a0-addd-5ac1-b035-a3bfcabe37a8",
+              "leftValue": "={{ $json.noData }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "742514e2-a03f-5153-a234-e6811b5f52ba",
+      "name": "Any valid rows?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Configure report').item.json.recipientEmail }}",
+        "subject": "=UrlChart weekly report — no usable rows on {{ $now.toFormat('yyyy-MM-dd') }}",
+        "emailType": "html",
+        "message": "=No chart was rendered for <strong>{{ $('Configure report').item.json.sheetTab }}</strong> this week: the sheet had no row with both a label and a number.<br><br>Rows read: <strong>{{ $json.totalRows }}</strong><br>Dropped by validation: <strong>{{ $json.droppedCount }}</strong><br><br>The rows that were thrown away:<br><code>{{ JSON.stringify($json.droppedRows) }}</code><br><br>Fix the sheet and run the workflow again — the schedule will pick it up next Monday otherwise.",
+        "options": {}
+      },
+      "id": "01721a53-7abb-543f-9640-d0a9ee63eb5f",
+      "name": "Send no-data notice",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1100,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\n// 2. Turn the validated rows into the three things the rest of the workflow\n//    needs: a chart query, a one-line summary, and the email body.\nconst config = $('Configure report').item.json;\nconst items = $input.all();\nconst rows = items.map((item) => ({\n  label: String(item.json.label),\n  value: Number(item.json.value),\n}));\nconst droppedCount = Number(items[0]?.json.droppedCount ?? 0);\n\n// ---- shared helpers (this template has no external imports) ----------------\nconst parseNumber = (value) => {\n  if (typeof value === 'number') return Number.isFinite(value) ? value : null;\n  if (value === null || value === undefined) return null;\n  const text = String(value).trim();\n  if (text === '') return null;\n  // Tolerate a leading currency symbol and thousand separators: \"1,234\", \"$12\".\n  const cleaned = text.replace(/^[$€£¥]\\s*/, '').replace(/,/g, '');\n  if (!/^[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?$/.test(cleaned)) return null;\n  const parsed = Number(cleaned);\n  return Number.isFinite(parsed) ? parsed : null;\n};\n\n// Column headers are matched case-insensitively, so \"Label\" and \"label\" both work.\nconst pickColumn = (row, wanted) => {\n  const key = Object.keys(row).find((name) => String(name).trim().toLowerCase() === wanted);\n  return key === undefined ? undefined : row[key];\n};\n\nconst formatNumber = (value) => {\n  const rounded = Math.round(value * 100) / 100;\n  return String(rounded).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');\n};\n\nconst escapeHtml = (value) =>\n  String(value)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;');\n\n// Legacy Google Image Charts query. Values need no encoding (digits, dots,\n// minus signs, commas); the label list, the title and the size are encoded so\n// a space or a \"|\" inside them cannot break the URL.\nconst buildChartQuery = (config, rows) =>\n  [\n    'cht=' + encodeURIComponent(config.chartType),\n    'chs=' + encodeURIComponent(config.chartSize),\n    'chd=t:' + rows.map((row) => row.value).join(','),\n    'chl=' + encodeURIComponent(rows.map((row) => row.label).join('|')),\n    'chtt=' + encodeURIComponent(config.chartTitle),\n  ].join('&');\n\n// ---- aggregates ------------------------------------------------------------\nconst total = rows.reduce((sum, row) => sum + row.value, 0);\nconst average = total / rows.length;\nconst top = rows.reduce((best, row) => (row.value > best.value ? row : best), rows[0]);\n\n// ---- week over week --------------------------------------------------------\n// The previous total lives in the workflow's static data. On the very first run\n// there is no baseline, and the summary says so instead of inventing a delta.\nconst staticData = $getWorkflowStaticData('global');\nconst previousTotal = typeof staticData.lastTotal === 'number' ? staticData.lastTotal : null;\nstaticData.lastTotal = total;\nstaticData.lastRunAt = new Date().toISOString();\n\nlet deltaText;\nif (previousTotal === null) {\n  deltaText = 'No baseline yet: this is the first run, so there is no week-over-week change to report.';\n} else {\n  const delta = total - previousTotal;\n  const sign = delta > 0 ? '+' : '';\n  if (previousTotal === 0) {\n    deltaText = `Week over week: ${sign}${formatNumber(delta)} — the previous total was 0, so no percentage is shown.`;\n  } else {\n    const percent = (delta / previousTotal) * 100;\n    deltaText = `Week over week: ${sign}${formatNumber(delta)} (${sign}${formatNumber(percent)}%) against last week's ${formatNumber(previousTotal)}.`;\n  }\n}\n\n// ---- chart request ---------------------------------------------------------\nconst chartQuery = buildChartQuery(config, rows);\nconst chartUrl = 'https://urlchart.com/chart?' + chartQuery;\n\nconst reportDate = $now.toFormat('yyyy-MM-dd');\nconst fileName = `UrlChart weekly report - ${reportDate}.png`;\n\nconst summary =\n  `${config.chartTitle} — ${rows.length} row${rows.length === 1 ? '' : 's'}, ` +\n  `total ${formatNumber(total)}, average ${formatNumber(average)}, ` +\n  `top ${top.label} (${formatNumber(top.value)}). ${deltaText}`;\n\n// ---- email body: summary + the data table ----------------------------------\nconst tableRows = rows\n  .map(\n    (row) =>\n      `<tr><td style=\"padding:4px 12px 4px 0\">${escapeHtml(row.label)}</td>` +\n      `<td style=\"padding:4px 0;text-align:right\">${formatNumber(row.value)}</td></tr>`,\n  )\n  .join('\\n      ');\n\nconst html = [\n  `<h2 style=\"font:600 18px/1.3 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0 0 8px\">${escapeHtml(config.chartTitle)}</h2>`,\n  `<p style=\"font:14px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0 0 12px\">${escapeHtml(summary)}</p>`,\n  '<table style=\"border-collapse:collapse;font:13px/1.4 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif\">',\n  `      ${tableRows}`,\n  '</table>',\n  `<p style=\"font:12px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#596274;margin:14px 0 0\">Rows read: ${rows.length + droppedCount}. Dropped by validation: ${droppedCount}.</p>`,\n  '<p style=\"font:12px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#596274;margin:4px 0 0\">Chart: <a href=\"' + chartUrl + '\">' + chartUrl + '</a></p>',\n].join('\\n');\n\nreturn [\n  {\n    json: {\n      chartQuery,\n      chartUrl,\n      chartTitle: config.chartTitle,\n      chartSize: config.chartSize,\n      summary,\n      html,\n      total,\n      average,\n      topLabel: top.label,\n      topValue: top.value,\n      rowCount: rows.length,\n      droppedCount,\n      previousTotal,\n      reportDate,\n      fileName,\n    },\n  },\n];\n"
+      },
+      "id": "55305bab-1ed2-5eac-8bc5-6f5a18ee102b",
+      "name": "Build chart parameters and summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Build chart parameters and summary').item.json.chartUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "753364a4-fc32-50d9-8903-4e41462a2cdb",
+      "name": "Render chart with UrlChart",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "01bede82-a0ef-5f6d-979c-5b8af3e13f50",
+              "leftValue": "={{ !!$binary.data }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "daf59c40-acda-56bc-a6bd-8dbfb18bbe19",
+      "name": "Render OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Configure report').item.json.recipientEmail }}",
+        "subject": "=UrlChart weekly report failed — {{ $now.toFormat('yyyy-MM-dd') }}",
+        "emailType": "html",
+        "message": "=The weekly chart report was <strong>not</strong> sent: the chart render failed after 3 attempts, or answered without an image, so there was nothing to attach.<br><br><strong>What the render step reported:</strong><br><code>{{ $json.error && $json.error.message ? $json.error.message : ($json.error ? $json.error : 'The render returned a response without image data.') }}</code><br><br><strong>HTTP status:</strong> {{ $json.error && $json.error.status ? $json.error.status : ($json.error && $json.error.httpCode ? $json.error.httpCode : ($json.error && $json.error.code ? $json.error.code : 'none returned')) }}<br><br><strong>Chart URL that was requested:</strong><br><code>{{ $('Build chart parameters and summary').item.json.chartUrl }}</code><br><br>Check the URL and your network access, then run the workflow again.",
+        "options": {}
+      },
+      "id": "a459ddf5-bb7d-5835-8689-f38183ff5655",
+      "name": "Alert on failure",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1760,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Configure report').item.json.recipientEmail }}",
+        "subject": "=Weekly chart report — {{ $('Build chart parameters and summary').item.json.reportDate }}",
+        "emailType": "html",
+        "message": "={{ $('Build chart parameters and summary').item.json.html }}",
+        "options": {
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "data"
+              }
+            ]
+          }
+        }
+      },
+      "id": "e7cf5580-359b-5652-a782-44539fe49267",
+      "name": "Email the report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "accessToken",
+        "resource": "file",
+        "operation": "upload",
+        "binaryPropertyName": "data",
+        "options": {
+          "channelId": "={{ $('Configure report').item.json.slackChannel }}",
+          "fileName": "={{ $('Build chart parameters and summary').item.json.fileName }}",
+          "initialComment": "={{ $('Build chart parameters and summary').item.json.summary }}"
+        }
+      },
+      "id": "5e7166d8-9e8c-59e1-8837-d2953fff91c0",
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7ea3c0da-e531-5ddc-b18b-4ee340ad9bdd",
+              "leftValue": "={{ $('Configure report').item.json.archiveToDrive }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dfa31e25-39be-5c7c-b736-310b937ecc7c",
+      "name": "Archive enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "upload",
+        "inputDataFieldName": "data",
+        "name": "={{ $('Build chart parameters and summary').item.json.fileName }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_DRIVE_FOLDER_ID"
+        },
+        "options": {}
+      },
+      "id": "87c2d4cb-1810-5479-81f7-3c309a80fc3d",
+      "name": "Archive chart to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### How it works\n\nEvery Monday at 09:00 this workflow reads a two-column metrics table from Google Sheets, checks the rows, and turns them into a chart with UrlChart. It emails the PNG with a one-line summary and a small data table, posts the same image and summary to a Slack channel, and — when archiving is on — saves the file to Google Drive as `UrlChart weekly report - <date>.png`.\n\nRows without a label, or without a number in the value column, are dropped and counted. If no usable row is left, the run sends a no-data notice instead of an empty chart. If the render fails, it retries twice and then emails an alert with the error text. The summary carries the week-over-week change in the total; the first run says there is no baseline yet.\n\n### Setup\n\n1. Connect four credentials: Google Sheets, Gmail, Slack and Google Drive.\n2. Open **Configure report** and change `spreadsheetId`, `sheetTab`, `chartType` (`bvs` bar, `lc` line, `p` pie), `chartTitle`, `chartSize`, `recipientEmail`, `slackChannel`, `archiveToDrive`.\n3. Row 1 of the tab is a header: column A is `label`, column B is `value`.\n\nTest it three ways: run it on real rows; replace every value with `n/a` to see the no-data email; point the render URL at a broken path to see the alert email.\n\n### Customization\n\nAdd a second series inside **Build chart parameters and summary** (`chd` accepts several comma-separated series), add CC recipients in the Gmail steps, or delete the Slack step to keep email only.",
+        "height": 700,
+        "width": 460,
+        "color": 1
+      },
+      "id": "22ef5a26-f304-5e1d-8381-591b7da92a61",
+      "name": "Sticky Note — template guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -500,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 1 · Schedule and configure\n\nRuns every Monday at 09:00 in the instance timezone. **Configure report** is the only place you edit — spreadsheet, tab, chart, recipients, archive switch. Click **Execute workflow** to test at any time.",
+        "height": 200,
+        "width": 460,
+        "color": 7
+      },
+      "id": "7e12d186-fbb2-5a19-b8a2-0ab09c66b520",
+      "name": "Sticky Note — 1 · Schedule and configure",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2 · Read and validate data\n\nColumn A is the label, column B the value, header row on top. The Code step drops empty labels and non-numeric values and counts them; the IF step sends the no-data notice when nothing survives.",
+        "height": 200,
+        "width": 540,
+        "color": 7
+      },
+      "id": "889f8f83-6c7d-57ba-8b03-2b1bb595c861",
+      "name": "Sticky Note — 2 · Read and validate data",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        420,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3 · Build and render\n\nRows become legacy Google Image Charts parameters plus the summary and the email body. The render is one GET to urlchart.com, retried twice, no API key on the free tier.",
+        "height": 200,
+        "width": 540,
+        "color": 7
+      },
+      "id": "8b7ef494-3da7-53ab-97ef-5a0db9f93678",
+      "name": "Sticky Note — 3 · Build and render",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4 · Deliver and archive\n\nEmails the PNG with the summary and the data table, uploads the same image to Slack, and — with the archive switch on — saves a dated copy to Google Drive.",
+        "height": 200,
+        "width": 800,
+        "color": 7
+      },
+      "id": "4fe03a13-c84a-5513-9446-caa54f246f21",
+      "name": "Sticky Note — 4 · Deliver and archive",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1740,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 5 · When something goes wrong\n\nBoth failure paths are visible. No usable rows sends a no-data email with the dropped count; a failed render sends an alert email with the error after the retries.",
+        "height": 200,
+        "width": 900,
+        "color": 7
+      },
+      "id": "bdd35c44-3ae3-5a33-a96a-6c98b6db356b",
+      "name": "Sticky Note — 5 · When something goes wrong",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        430
+      ]
+    },
+    {
+      "parameters": {
+        "content": "Replace the placeholder recipient in Configure report before activating the schedule.",
+        "height": 130,
+        "width": 220,
+        "color": 3
+      },
+      "id": "83a3765c-1946-5b38-a584-43f8f3f2bac1",
+      "name": "Sticky Note — warning · placeholder recipient",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1750,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Configure report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure report": {
+      "main": [
+        [
+          {
+            "node": "Read metrics from Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read metrics from Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Clean and validate rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean and validate rows": {
+      "main": [
+        [
+          {
+            "node": "Any valid rows?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any valid rows?": {
+      "main": [
+        [
+          {
+            "node": "Build chart parameters and summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send no-data notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build chart parameters and summary": {
+      "main": [
+        [
+          {
+            "node": "Render chart with UrlChart",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render chart with UrlChart": {
+      "main": [
+        [
+          {
+            "node": "Render OK?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert on failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render OK?": {
+      "main": [
+        [
+          {
+            "node": "Email the report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert on failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email the report": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "node": "Archive enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Archive enabled?": {
+      "main": [
+        [
+          {
+            "node": "Archive chart to Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "versionId": "22e36c77-0bff-5f7e-bde6-d12495020e48",
+  "active": false,
+  "tags": []
+}
