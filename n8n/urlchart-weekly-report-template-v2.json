@@ -77,6 +77,12 @@
               "name": "archiveToDrive",
               "value": true,
               "type": "boolean"
+            },
+            {
+              "id": "a084d983-98c9-5463-b4ca-3c467cedfbfc",
+              "name": "driveFolderId",
+              "value": "",
+              "type": "string"
             }
           ]
         },
@@ -275,8 +281,8 @@
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
       "position": [
-        1760,
-        600
+        1540,
+        700
       ]
     },
     {
@@ -303,7 +309,7 @@
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
       "position": [
-        1760,
+        2040,
         300
       ]
     },
@@ -324,8 +330,8 @@
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.3,
       "position": [
-        1980,
-        300
+        2040,
+        500
       ]
     },
     {
@@ -358,8 +364,8 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        2200,
-        300
+        2040,
+        700
       ]
     },
     {
@@ -377,7 +383,7 @@
         "folderId": {
           "__rl": true,
           "mode": "id",
-          "value": "YOUR_DRIVE_FOLDER_ID"
+          "value": "={{ $('Configure report').item.json.driveFolderId }}"
         },
         "options": {}
       },
@@ -386,13 +392,13 @@
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        2420,
-        300
+        2280,
+        700
       ]
     },
     {
       "parameters": {
-        "content": "### How it works\n\nEvery Monday at 09:00 this workflow reads a two-column metrics table from Google Sheets, checks the rows, and turns them into a chart with UrlChart. It emails the PNG with a one-line summary and a small data table, posts the same image and summary to a Slack channel, and — when archiving is on — saves the file to Google Drive as `UrlChart weekly report - <date>.png`.\n\nRows without a label, or without a number in the value column, are dropped and counted. If no usable row is left, the run sends a no-data notice instead of an empty chart. If the render fails, it retries twice and then emails an alert with the error text. The summary carries the week-over-week change in the total; the first run says there is no baseline yet.\n\n### Setup\n\n1. Connect four credentials: Google Sheets, Gmail, Slack and Google Drive.\n2. Open **Configure report** and change `spreadsheetId`, `sheetTab`, `chartType` (`bvs` bar, `lc` line, `p` pie), `chartTitle`, `chartSize`, `recipientEmail`, `slackChannel`, `archiveToDrive`.\n3. Row 1 of the tab is a header: column A is `label`, column B is `value`.\n\nTest it three ways: run it on real rows; replace every value with `n/a` to see the no-data email; point the render URL at a broken path to see the alert email.\n\n### Customization\n\nAdd a second series inside **Build chart parameters and summary** (`chd` accepts several comma-separated series), add CC recipients in the Gmail steps, or delete the Slack step to keep email only.",
+        "content": "### How it works\n\nEvery Monday at 09:00 this workflow reads a two-column metrics table from Google Sheets, checks the rows, and turns them into a chart with UrlChart. It emails the PNG with a one-line summary and a small data table, posts the same image and summary to a Slack channel, and — when archiving is on — saves the file to Google Drive as `UrlChart weekly report - <date>.png`.\n\nRows without a label, or without a number in the value column, are dropped and counted. If no usable row is left, the run sends a no-data notice instead of an empty chart. If the render fails, it retries twice and then emails an alert with the error text. The summary carries the week-over-week change in the total; the first run says there is no baseline yet.\n\n### Setup\n\n1. Connect four credentials: Google Sheets, Gmail, Slack and Google Drive.\n2. Open **Configure report** and change `spreadsheetId`, `sheetTab`, `chartType` (`bvs` bar, `lc` line, `p` pie), `chartTitle`, `chartSize`, `recipientEmail`, `slackChannel`, `archiveToDrive`, `driveFolderId` (the Drive folder to archive into).\n3. Row 1 of the tab is a header: column A is `label`, column B is `value`.\n\nTest it three ways: run it on real rows; replace every value with `n/a` to see the no-data email; point the render URL at a broken path to see the alert email.\n\n### Customization\n\nAdd a second series inside **Build chart parameters and summary** (`chd` accepts several comma-separated series), add CC recipients in the Gmail steps, or delete the Slack step to keep email only.",
         "height": 700,
         "width": 460,
         "color": 1
@@ -501,6 +507,22 @@
         1750,
         160
       ]
+    },
+    {
+      "parameters": {
+        "content": "## ▶ Video tutorial\n@[youtube](1UdXSGpicko)\nWatch the full walkthrough: importing this template, connecting Google and Slack, and your first scheduled report.",
+        "height": 360,
+        "width": 460,
+        "color": 4
+      },
+      "id": "cf9184da-568c-5e8d-8222-e4fe5d1fab5c",
+      "name": "Sticky Note — video tutorial",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -500,
+        -700
+      ]
     }
   ],
   "connections": {
@@ -602,33 +624,21 @@
             "node": "Email the report",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Archive enabled?",
+            "type": "main",
+            "index": 0
           }
         ],
         [
           {
             "node": "Alert on failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Email the report": {
-      "main": [
-        [
-          {
-            "node": "Post to Slack",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Post to Slack": {
-      "main": [
-        [
-          {
-            "node": "Archive enabled?",
             "type": "main",
             "index": 0
           }
